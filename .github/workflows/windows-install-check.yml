@@ -1,0 +1,58 @@
+name: Windows install check
+
+# Installs the real Ateret 0.36.1 on a clean Windows machine, adds photographer data,
+# installs 0.50.0 over it and verifies nothing was lost. Test only: it never publishes anything.
+# The test kit is kept in a non-public draft release. The public log shows PASS/FAIL lines only;
+# full results are encrypted before leaving the machine.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed only to read the non-public draft that holds the test kit
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Get the test kit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          $rels = gh api "repos/$env:REPO/releases?per_page=50" | ConvertFrom-Json
+          $rel = $rels | Where-Object { $_.draft -and $_.name -eq 'windows-check-kit' } | Select-Object -First 1
+          if (-not $rel) { throw 'test kit not found' }
+          $a = $rel.assets | Where-Object { $_.name -eq 'kit.zip' } | Select-Object -First 1
+          curl.exe -sSL --fail -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/octet-stream" -o "$env:RUNNER_TEMP\kit.zip" "https://api.github.com/repos/$env:REPO/releases/assets/$($a.id)"
+          $h = (Get-FileHash "$env:RUNNER_TEMP\kit.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($rel.body -notmatch $h) { throw "test kit checksum mismatch" }
+          Write-Host "test kit OK"
+          7z x "$env:RUNNER_TEMP\kit.zip" "-oC:\kit" -y | Out-Null
+
+      - name: Install 0.36.1, add photographer data, install 0.50.0 over it, open and verify
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File C:\kit\runner\runner.ps1
+
+      - name: Encrypt full results
+        if: always()
+        shell: bash
+        run: |
+          cd /c/kit
+          tar czf full.tgz results-*.txt runner/seed.json 2>/dev/null || tar czf full.tgz results-*.txt
+          k=$(openssl rand -hex 32)
+          printf %s "$k" | openssl pkeyutl -encrypt -pubin -inkey runner/results-pub.pem -out key.enc
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass "pass:$k" -in full.tgz -out full.enc
+          rm -f full.tgz
+
+      - name: Upload encrypted results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-encrypted
+          path: |
+            C:/kit/key.enc
+            C:/kit/full.enc
+          retention-days: 7
