@@ -2,35 +2,38 @@ name: Windows install check
 
 # Installs the real Ateret 0.36.1 on a clean Windows machine, adds photographer data,
 # installs 0.50.0 over it and verifies nothing was lost. Test only: it never publishes anything.
-# The test kit is kept in a non-public draft release. The public log shows PASS/FAIL lines only;
+# The test kit is stored encrypted (branch windows-check). The public log shows PASS/FAIL lines only;
 # full results are encrypted before leaving the machine.
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # needed only to read the non-public draft that holds the test kit
+  contents: read
 
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
-      - name: Get the test kit
-        shell: pwsh
+      - name: Get the test kit (encrypted, branch windows-check)
+        uses: actions/checkout@v4
+        with:
+          ref: windows-check
+          path: kitenc
+
+      - name: Decrypt the test kit
+        shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          KIT_PASSWORD: ${{ secrets.KIT_PASSWORD }}
         run: |
-          $rels = gh api "repos/$env:REPO/releases?per_page=50" | ConvertFrom-Json
-          $rel = $rels | Where-Object { $_.draft -and $_.name -eq 'windows-check-kit' } | Select-Object -First 1
-          if (-not $rel) { throw 'test kit not found' }
-          $a = $rel.assets | Where-Object { $_.name -eq 'kit.zip' } | Select-Object -First 1
-          curl.exe -sSL --fail -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/octet-stream" -o "$env:RUNNER_TEMP\kit.zip" "https://api.github.com/repos/$env:REPO/releases/assets/$($a.id)"
-          $h = (Get-FileHash "$env:RUNNER_TEMP\kit.zip" -Algorithm SHA256).Hash.ToLower()
-          if ($rel.body -notmatch $h) { throw "test kit checksum mismatch" }
-          Write-Host "test kit OK"
-          7z x "$env:RUNNER_TEMP\kit.zip" "-oC:\kit" -y | Out-Null
+          cd kitenc
+          cat kit.zip.enc.part* > kit.zip.enc
+          test "$(sha256sum kit.zip.enc | cut -c1-64)" = "$(cat enc.sha256)"
+          printf %s "$KIT_PASSWORD" > pw && openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:pw -in kit.zip.enc -out /c/kit.zip && rm -f pw kit.zip.enc
+          test "$(sha256sum /c/kit.zip | cut -c1-64)" = "$(cat kit.sha256)"
+          7z x /c/kit.zip -o/c/kit -y > /dev/null && rm -f /c/kit.zip
+          echo "test kit OK"
 
       - name: Install 0.36.1, add photographer data, install 0.50.0 over it, open and verify
         shell: cmd
